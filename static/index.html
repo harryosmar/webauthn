@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebAuthn Demo - Passwordless Authentication</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🔐 WebAuthn Demo</h1>
+            <p class="subtitle">Experience passwordless authentication with FIDO2</p>
+        </header>
+
+        <div id="auth-section" class="card">
+            <div id="login-form" class="form-section">
+                <h2>Sign In</h2>
+                <p class="info">Use your passkey to sign in securely</p>
+                <div class="form-group">
+                    <label for="login-username">Username</label>
+                    <input type="text" id="login-username" placeholder="Enter your username" autocomplete="username webauthn">
+                </div>
+                <button id="login-btn" class="btn btn-primary">Sign In with Passkey</button>
+                <p class="switch-text">Don't have an account? <a href="#" id="show-register">Register</a></p>
+            </div>
+
+            <div id="register-form" class="form-section hidden">
+                <h2>Register</h2>
+                <p class="info">Create a new account with a passkey</p>
+                <div class="form-group">
+                    <label for="register-username">Username</label>
+                    <input type="text" id="register-username" placeholder="Choose a username" autocomplete="username webauthn">
+                </div>
+                <div class="form-group">
+                    <label for="register-displayname">Display Name</label>
+                    <input type="text" id="register-displayname" placeholder="Your full name">
+                </div>
+                <button id="register-btn" class="btn btn-primary">Register with Passkey</button>
+                <p class="switch-text">Already have an account? <a href="#" id="show-login">Sign In</a></p>
+            </div>
+        </div>
+
+        <div id="dashboard-section" class="card hidden">
+            <h2>Welcome, <span id="user-displayname"></span>! 👋</h2>
+            <div class="user-info">
+                <p><strong>Username:</strong> <span id="user-username"></span></p>
+                <p><strong>Credentials:</strong> <span id="user-credentials"></span> passkey(s) registered</p>
+            </div>
+            <button id="logout-btn" class="btn btn-secondary">Logout</button>
+        </div>
+
+        <div id="message" class="message hidden"></div>
+
+        <div class="info-section">
+            <h3>ℹ️ About WebAuthn</h3>
+            <ul>
+                <li><strong>Passwordless:</strong> No passwords to remember or type</li>
+                <li><strong>Phishing-resistant:</strong> Credentials are bound to your domain</li>
+                <li><strong>Secure:</strong> Private keys never leave your device</li>
+                <li><strong>Convenient:</strong> Use biometrics or security keys</li>
+            </ul>
+        </div>
+
+        <footer>
+            <p>Built with <a href="https://github.com/go-webauthn/webauthn" target="_blank">go-webauthn</a></p>
+            <p>Learn more: <a href="https://webauthn.guide" target="_blank">webauthn.guide</a></p>
+        </footer>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
