@@ -1,8 +1,12 @@
 # FIDO Passkey WebAuthn
 
-A comprehensive guide to understanding and implementing FIDO Passkey WebAuthn authentication.
+A comprehensive guide to understanding and implementing FIDO Passkey WebAuthn authentication with **JWT-based stateless sessions**.
 
 **🚀 [Quick Start Guide](QUICKSTART.md)** - Get the demo running in 5 minutes!
+
+**🔐 [JWT Authentication Guide](JWT_AUTHENTICATION.md)** - Learn about the stateless authentication implementation
+
+**📦 [Client-Side Session Storage](SESSION_STORAGE.md)** - Understand how WebAuthn ceremonies work without cookies
 
 ## Table of Contents
 
@@ -12,6 +16,7 @@ A comprehensive guide to understanding and implementing FIDO Passkey WebAuthn au
 - [Registration Flow](#registration-flow)
 - [Authentication Flow](#authentication-flow)
 - [Key Security Features](#key-security-features)
+- [JWT Authentication](#jwt-authentication)
 - [Implementation Guide](#implementation-guide)
 
 ## Quick Start
@@ -211,6 +216,43 @@ const assertion = await navigator.credentials.get({
 - **Challenge-response**: Each authentication uses unique random challenge
 - **Signature counter**: Detects cloned authenticators
 - **Time-bound**: Challenges expire after timeout
+
+## JWT Authentication
+
+After successful WebAuthn authentication, the application uses **JWT (JSON Web Tokens)** for stateless session management.
+
+### Benefits
+
+- **Stateless**: No server-side session storage required
+- **Scalable**: Easy horizontal scaling across multiple servers
+- **Secure**: Cryptographically signed tokens
+- **Flexible**: Works across different services and domains
+
+### How It Works
+
+1. **Login**: User authenticates with WebAuthn passkey
+2. **Token Generation**: Server generates JWT token with user claims
+3. **Token Storage**: Client stores token in localStorage
+4. **Protected Requests**: Client includes token in Authorization header
+5. **Token Validation**: Server middleware validates token on each request
+
+### Example Token Flow
+
+```javascript
+// After successful login
+const result = await finishResponse.json();
+localStorage.setItem('jwt_token', result.token);
+
+// Making authenticated requests
+const token = localStorage.getItem('jwt_token');
+fetch('/api/user', {
+    headers: {
+        'Authorization': `Bearer ${token}`
+    }
+});
+```
+
+For detailed information, see [JWT_AUTHENTICATION.md](JWT_AUTHENTICATION.md).
 
 ## System Architecture
 

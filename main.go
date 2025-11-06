@@ -1,14 +1,14 @@
 package main
 
 import (
-	"crypto/rand"
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/mux"
-	"github.com/gorilla/sessions"
+	"github.com/harryosmar/webauthn/auth"
 	"github.com/harryosmar/webauthn/handlers"
 	"github.com/harryosmar/webauthn/store"
 )
@@ -19,6 +19,8 @@ func main() {
 	rpID := getEnv("RP_ID", "localhost")
 	rpOrigin := getEnv("RP_ORIGIN", "http://localhost:8080")
 	port := getEnv("PORT", "8080")
+	jwtSecret := getEnv("JWT_SECRET", "your-secret-key-change-in-production")
+	jwtDuration := 24 * time.Hour // Token valid for 24 hours
 
 	// Initialize WebAuthn
 	wconfig := &webauthn.Config{
@@ -36,22 +38,11 @@ func main() {
 	userStore := store.NewUserStore()
 	sessionStore := store.NewSessionStore()
 
-	// Generate random session key
-	sessionKey := make([]byte, 32)
-	if _, err := rand.Read(sessionKey); err != nil {
-		log.Fatalf("Failed to generate session key: %v", err)
-	}
-	cookieStore := sessions.NewCookieStore(sessionKey)
-	cookieStore.Options = &sessions.Options{
-		Path:     "/",
-		MaxAge:   86400 * 7, // 7 days
-		HttpOnly: true,
-		Secure:   false, // Set to true in production with HTTPS
-		SameSite: http.SameSiteLaxMode,
-	}
+	// Initialize JWT manager
+	jwtManager := auth.NewJWTManager(jwtSecret, jwtDuration)
 
 	// Initialize handlers
-	handler := handlers.NewHandler(webAuthn, userStore, sessionStore, cookieStore)
+	handler := handlers.NewHandler(webAuthn, userStore, sessionStore, jwtManager)
 
 	// Setup router
 	r := mux.NewRouter()
@@ -61,6 +52,7 @@ func main() {
 	log.Printf("Starting WebAuthn server on port %s", port)
 	log.Printf("RP ID: %s", rpID)
 	log.Printf("RP Origin: %s", rpOrigin)
+	log.Printf("JWT Token Duration: %v", jwtDuration)
 	log.Printf("Open your browser at: %s", rpOrigin)
 
 	if err := http.ListenAndServe(":"+port, r); err != nil {

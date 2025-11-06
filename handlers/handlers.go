@@ -7,14 +7,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/mux"
-	"github.com/gorilla/sessions"
+	"github.com/harryosmar/webauthn/auth"
 	"github.com/harryosmar/webauthn/store"
-)
-
-const (
-	sessionName       = "webauthn-session"
-	sessionKeyUserID  = "user_id"
-	sessionKeyWebAuthn = "webauthn_session_id"
 )
 
 // Handler holds dependencies for HTTP handlers
@@ -22,16 +16,16 @@ type Handler struct {
 	webAuthn     *webauthn.WebAuthn
 	userStore    *store.UserStore
 	sessionStore *store.SessionStore
-	cookieStore  *sessions.CookieStore
+	jwtManager   *auth.JWTManager
 }
 
 // NewHandler creates a new handler
-func NewHandler(wa *webauthn.WebAuthn, us *store.UserStore, ss *store.SessionStore, cs *sessions.CookieStore) *Handler {
+func NewHandler(wa *webauthn.WebAuthn, us *store.UserStore, ss *store.SessionStore, jm *auth.JWTManager) *Handler {
 	return &Handler{
 		webAuthn:     wa,
 		userStore:    us,
 		sessionStore: ss,
-		cookieStore:  cs,
+		jwtManager:   jm,
 	}
 }
 
@@ -45,8 +39,13 @@ func (h *Handler) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/login/begin", h.BeginLogin).Methods("POST")
 	r.HandleFunc("/api/login/finish", h.FinishLogin).Methods("POST")
 
-	// User endpoints
-	r.HandleFunc("/api/user", h.GetCurrentUser).Methods("GET")
+	// Protected endpoints (require JWT)
+	protected := r.PathPrefix("/api").Subrouter()
+	protected.Use(auth.JWTMiddleware(h.jwtManager))
+	protected.HandleFunc("/user", h.GetCurrentUser).Methods("GET")
+	protected.HandleFunc("/refresh", h.RefreshToken).Methods("POST")
+
+	// Logout doesn't need protection (just discards client token)
 	r.HandleFunc("/api/logout", h.Logout).Methods("POST")
 
 	// Static files
@@ -98,7 +97,7 @@ func (h *Handler) BeginRegistration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Save session data
+	// Save session data and get session ID
 	sessionID, err := h.sessionStore.SaveSession(sessionData)
 	if err != nil {
 		log.Printf("Error saving session: %v", err)
@@ -106,43 +105,36 @@ func (h *Handler) BeginRegistration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Store session ID and username in cookie
-	session, _ := h.cookieStore.Get(r, sessionName)
-	session.Values[sessionKeyWebAuthn] = sessionID
-	session.Values[sessionKeyUserID] = req.Username
-	if err := session.Save(r, w); err != nil {
-		log.Printf("Error saving cookie session: %v", err)
-		http.Error(w, "Failed to save session", http.StatusInternalServerError)
-		return
-	}
-
+	// Return options with session ID (client will send it back)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(options)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"publicKey": options.Response,
+		"sessionId": sessionID,
+		"username":  req.Username,
+	})
 }
 
 // FinishRegistration completes the registration process
 func (h *Handler) FinishRegistration(w http.ResponseWriter, r *http.Request) {
-	// Get session
-	session, err := h.cookieStore.Get(r, sessionName)
-	if err != nil {
-		http.Error(w, "Invalid session", http.StatusUnauthorized)
+	// Parse request body to get session ID and username
+	var req struct {
+		SessionID string          `json:"sessionId"`
+		Username  string          `json:"username"`
+		Credential json.RawMessage `json:"credential"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	sessionID, ok := session.Values[sessionKeyWebAuthn].(string)
-	if !ok {
-		http.Error(w, "No active registration session", http.StatusBadRequest)
-		return
-	}
-
-	username, ok := session.Values[sessionKeyUserID].(string)
-	if !ok {
-		http.Error(w, "No user in session", http.StatusBadRequest)
+	if req.SessionID == "" || req.Username == "" {
+		http.Error(w, "Session ID and username are required", http.StatusBadRequest)
 		return
 	}
 
 	// Get user
-	user, err := h.userStore.GetUser(username)
+	user, err := h.userStore.GetUser(req.Username)
 	if err != nil {
 		log.Printf("Error getting user: %v", err)
 		http.Error(w, "User not found", http.StatusNotFound)
@@ -150,7 +142,7 @@ func (h *Handler) FinishRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get session data
-	sessionData, err := h.sessionStore.GetSession(sessionID)
+	sessionData, err := h.sessionStore.GetSession(req.SessionID)
 	if err != nil {
 		log.Printf("Error getting session data: %v", err)
 		http.Error(w, "Session not found", http.StatusBadRequest)
@@ -174,7 +166,7 @@ func (h *Handler) FinishRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Clean up session
-	h.sessionStore.DeleteSession(sessionID)
+	h.sessionStore.DeleteSession(req.SessionID)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
@@ -221,7 +213,7 @@ func (h *Handler) BeginLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Save session data
+	// Save session data and get session ID
 	sessionID, err := h.sessionStore.SaveSession(sessionData)
 	if err != nil {
 		log.Printf("Error saving session: %v", err)
@@ -229,43 +221,36 @@ func (h *Handler) BeginLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Store session ID and username in cookie
-	session, _ := h.cookieStore.Get(r, sessionName)
-	session.Values[sessionKeyWebAuthn] = sessionID
-	session.Values[sessionKeyUserID] = req.Username
-	if err := session.Save(r, w); err != nil {
-		log.Printf("Error saving cookie session: %v", err)
-		http.Error(w, "Failed to save session", http.StatusInternalServerError)
-		return
-	}
-
+	// Return options with session ID (client will send it back)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(options)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"publicKey": options.Response,
+		"sessionId": sessionID,
+		"username":  req.Username,
+	})
 }
 
 // FinishLogin completes the authentication process
 func (h *Handler) FinishLogin(w http.ResponseWriter, r *http.Request) {
-	// Get session
-	session, err := h.cookieStore.Get(r, sessionName)
-	if err != nil {
-		http.Error(w, "Invalid session", http.StatusUnauthorized)
+	// Parse request body to get session ID and username
+	var req struct {
+		SessionID  string          `json:"sessionId"`
+		Username   string          `json:"username"`
+		Credential json.RawMessage `json:"credential"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	sessionID, ok := session.Values[sessionKeyWebAuthn].(string)
-	if !ok {
-		http.Error(w, "No active login session", http.StatusBadRequest)
-		return
-	}
-
-	username, ok := session.Values[sessionKeyUserID].(string)
-	if !ok {
-		http.Error(w, "No user in session", http.StatusBadRequest)
+	if req.SessionID == "" || req.Username == "" {
+		http.Error(w, "Session ID and username are required", http.StatusBadRequest)
 		return
 	}
 
 	// Get user
-	user, err := h.userStore.GetUser(username)
+	user, err := h.userStore.GetUser(req.Username)
 	if err != nil {
 		log.Printf("Error getting user: %v", err)
 		http.Error(w, "User not found", http.StatusNotFound)
@@ -273,7 +258,7 @@ func (h *Handler) FinishLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get session data
-	sessionData, err := h.sessionStore.GetSession(sessionID)
+	sessionData, err := h.sessionStore.GetSession(req.SessionID)
 	if err != nil {
 		log.Printf("Error getting session data: %v", err)
 		http.Error(w, "Session not found", http.StatusBadRequest)
@@ -297,14 +282,13 @@ func (h *Handler) FinishLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Clean up WebAuthn session
-	h.sessionStore.DeleteSession(sessionID)
+	h.sessionStore.DeleteSession(req.SessionID)
 
-	// Create authenticated session
-	delete(session.Values, sessionKeyWebAuthn)
-	session.Values["authenticated"] = true
-	if err := session.Save(r, w); err != nil {
-		log.Printf("Error saving authenticated session: %v", err)
-		http.Error(w, "Failed to save session", http.StatusInternalServerError)
+	// Generate JWT token
+	token, err := h.jwtManager.GenerateToken(user.Name, user.DisplayName)
+	if err != nil {
+		log.Printf("Error generating JWT token: %v", err)
+		http.Error(w, "Failed to generate token", http.StatusInternalServerError)
 		return
 	}
 
@@ -312,6 +296,7 @@ func (h *Handler) FinishLogin(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status": "success",
 		"message": "Login completed successfully",
+		"token": token,
 		"user": map[string]string{
 			"username":     user.Name,
 			"display_name": user.DisplayName,
@@ -319,27 +304,17 @@ func (h *Handler) FinishLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetCurrentUser returns the currently authenticated user
+// GetCurrentUser returns the currently authenticated user (JWT protected)
 func (h *Handler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
-	session, err := h.cookieStore.Get(r, sessionName)
-	if err != nil {
-		http.Error(w, "Invalid session", http.StatusUnauthorized)
-		return
-	}
-
-	authenticated, ok := session.Values["authenticated"].(bool)
-	if !ok || !authenticated {
-		http.Error(w, "Not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	username, ok := session.Values[sessionKeyUserID].(string)
+	// Get claims from context (set by JWT middleware)
+	claims, ok := auth.GetClaimsFromContext(r.Context())
 	if !ok {
-		http.Error(w, "No user in session", http.StatusUnauthorized)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	user, err := h.userStore.GetUser(username)
+	// Get user from store
+	user, err := h.userStore.GetUser(claims.Username)
 	if err != nil {
 		http.Error(w, "User not found", http.StatusNotFound)
 		return
@@ -353,26 +328,37 @@ func (h *Handler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Logout logs out the current user
-func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	session, err := h.cookieStore.Get(r, sessionName)
-	if err != nil {
-		http.Error(w, "Invalid session", http.StatusUnauthorized)
+// RefreshToken generates a new JWT token from an existing valid token
+func (h *Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
+	// Get claims from context (set by JWT middleware)
+	claims, ok := auth.GetClaimsFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// Clear session
-	session.Values = make(map[interface{}]interface{})
-	session.Options.MaxAge = -1
-	if err := session.Save(r, w); err != nil {
-		log.Printf("Error clearing session: %v", err)
-		http.Error(w, "Failed to logout", http.StatusInternalServerError)
+	// Generate new token
+	newToken, err := h.jwtManager.GenerateToken(claims.Username, claims.DisplayName)
+	if err != nil {
+		log.Printf("Error generating refresh token: %v", err)
+		http.Error(w, "Failed to refresh token", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status": "success",
+		"token":  newToken,
+	})
+}
+
+// Logout logs out the current user (client-side token removal)
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	// With JWT, logout is handled client-side by removing the token
+	// Server doesn't need to do anything (stateless)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"status":  "success",
 		"message": "Logged out successfully",
 	})
 }

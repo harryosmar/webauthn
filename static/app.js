@@ -44,17 +44,43 @@ function bufferToBase64url(buffer) {
     return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
 
+// Token management
+function getToken() {
+    return localStorage.getItem('jwt_token');
+}
+
+function setToken(token) {
+    localStorage.setItem('jwt_token', token);
+}
+
+function removeToken() {
+    localStorage.removeItem('jwt_token');
+}
+
 // Check if user is authenticated
 async function checkAuth() {
+    const token = getToken();
+    if (!token) {
+        return false;
+    }
+
     try {
-        const response = await fetch('/api/user');
+        const response = await fetch('/api/user', {
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
         if (response.ok) {
             const user = await response.json();
             showDashboard(user);
             return true;
+        } else if (response.status === 401) {
+            // Token expired or invalid
+            removeToken();
         }
     } catch (error) {
-        console.log('Not authenticated');
+        console.log('Not authenticated:', error);
     }
     return false;
 }
@@ -110,21 +136,21 @@ async function register() {
             throw new Error(error);
         }
 
-        const options = await beginResponse.json();
+        const { publicKey, sessionId, username: returnedUsername } = await beginResponse.json();
 
         // Convert base64url strings to ArrayBuffers
-        options.publicKey.challenge = base64urlToBuffer(options.publicKey.challenge);
-        options.publicKey.user.id = base64urlToBuffer(options.publicKey.user.id);
+        publicKey.challenge = base64urlToBuffer(publicKey.challenge);
+        publicKey.user.id = base64urlToBuffer(publicKey.user.id);
 
-        if (options.publicKey.excludeCredentials) {
-            options.publicKey.excludeCredentials = options.publicKey.excludeCredentials.map(cred => ({
+        if (publicKey.excludeCredentials) {
+            publicKey.excludeCredentials = publicKey.excludeCredentials.map(cred => ({
                 ...cred,
                 id: base64urlToBuffer(cred.id)
             }));
         }
 
         // Create credential
-        const credential = await navigator.credentials.create(options);
+        const credential = await navigator.credentials.create({ publicKey });
 
         // Prepare credential for server
         const credentialJSON = {
@@ -137,11 +163,15 @@ async function register() {
             }
         };
 
-        // Finish registration
+        // Finish registration with session ID and username
         const finishResponse = await fetch('/api/register/finish', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(credentialJSON)
+            body: JSON.stringify({
+                sessionId: sessionId,
+                username: returnedUsername,
+                credential: credentialJSON
+            })
         });
 
         if (!finishResponse.ok) {
@@ -185,20 +215,20 @@ async function login() {
             throw new Error(error);
         }
 
-        const options = await beginResponse.json();
+        const { publicKey, sessionId, username: returnedUsername } = await beginResponse.json();
 
         // Convert base64url strings to ArrayBuffers
-        options.publicKey.challenge = base64urlToBuffer(options.publicKey.challenge);
+        publicKey.challenge = base64urlToBuffer(publicKey.challenge);
 
-        if (options.publicKey.allowCredentials) {
-            options.publicKey.allowCredentials = options.publicKey.allowCredentials.map(cred => ({
+        if (publicKey.allowCredentials) {
+            publicKey.allowCredentials = publicKey.allowCredentials.map(cred => ({
                 ...cred,
                 id: base64urlToBuffer(cred.id)
             }));
         }
 
         // Get credential
-        const assertion = await navigator.credentials.get(options);
+        const assertion = await navigator.credentials.get({ publicKey });
 
         // Prepare assertion for server
         const assertionJSON = {
@@ -213,11 +243,15 @@ async function login() {
             }
         };
 
-        // Finish login
+        // Finish login with session ID and username
         const finishResponse = await fetch('/api/login/finish', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(assertionJSON)
+            body: JSON.stringify({
+                sessionId: sessionId,
+                username: returnedUsername,
+                credential: assertionJSON
+            })
         });
 
         if (!finishResponse.ok) {
@@ -226,6 +260,10 @@ async function login() {
         }
 
         const result = await finishResponse.json();
+        
+        // Store JWT token
+        setToken(result.token);
+        
         showMessage('Login successful!', 'success');
         showDashboard(result.user);
 
@@ -243,13 +281,13 @@ async function logout() {
     setLoading(button, true);
 
     try {
-        const response = await fetch('/api/logout', {
+        // Remove JWT token from localStorage
+        removeToken();
+        
+        // Optional: notify server (for logging purposes)
+        await fetch('/api/logout', {
             method: 'POST'
         });
-
-        if (!response.ok) {
-            throw new Error('Logout failed');
-        }
 
         showMessage('Logged out successfully', 'success');
         showLogin();
@@ -257,7 +295,9 @@ async function logout() {
 
     } catch (error) {
         console.error('Logout error:', error);
-        showMessage(`Logout failed: ${error.message}`, 'error');
+        // Still logout locally even if server call fails
+        removeToken();
+        showLogin();
     } finally {
         setLoading(button, false);
     }
